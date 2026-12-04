@@ -56,9 +56,14 @@ def salvar_dados(dados, sha=None):
 
 
 # --- PAINEL NIXIE TUBES ---
-def render_nixie(dias):
-    texto = f"{dias:02d}" if dias is not None else "--"
-    tubos_html = "".join(f'<div class="nixie-tube"><span>{digito}</span></div>' for digito in texto)
+# --- PAINEL NIXIE TUBES (DIAS E HORAS) ---
+def render_nixie(dias, horas):
+    txt_dias = f"{dias:02d}" if dias is not None else "--"
+    txt_horas = f"{horas:02d}" if horas is not None else "--"
+
+    tubos_dias = "".join(f'<div class="nixie-tube"><span>{d}</span></div>' for d in txt_dias)
+    tubos_horas = "".join(f'<div class="nixie-tube"><span>{h}</span></div>' for h in txt_horas)
+
     st.markdown(
         f"""
         <style>
@@ -69,60 +74,100 @@ def render_nixie(dias):
             background: #111111;
             border: 3px solid #2c2c2c;
             border-radius: 16px;
-            padding: 24px 16px;
+            padding: 20px 12px;
             margin-bottom: 24px;
             box-shadow: inset 0 0 25px #000000, 0 8px 20px rgba(0,0,0,0.6);
         }}
-        .nixie-row {{
-            display: flex;
-            gap: 14px;
-            justify-content: center;
-        }}
-        .nixie-tube {{
-            width: 72px;
-            height: 112px;
-            background: radial-gradient(circle at 50% 45%, #3a1800 0%, #140800 65%, #080400 100%);
-            border: 2px solid #443322;
-            border-radius: 36px 36px 12px 12px;
+        .nixie-groups {{
             display: flex;
             align-items: center;
             justify-content: center;
-            box-shadow: inset 0 0 18px rgba(255, 110, 0, 0.35), 0 0 12px rgba(255, 90, 0, 0.25);
+            gap: 16px;
+        }}
+        .nixie-group {{
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }}
+        .nixie-row {{
+            display: flex;
+            gap: 8px;
+        }}
+        .nixie-tube {{
+            width: 56px;
+            height: 92px;
+            background: radial-gradient(circle at 50% 45%, #3a1800 0%, #140800 65%, #080400 100%);
+            border: 2px solid #443322;
+            border-radius: 28px 28px 10px 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: inset 0 0 16px rgba(255, 110, 0, 0.35), 0 0 10px rgba(255, 90, 0, 0.25);
         }}
         .nixie-tube span {{
             font-family: 'Courier New', monospace;
-            font-size: 64px;
+            font-size: 48px;
             font-weight: bold;
             color: #ff9d2e;
-            text-shadow: 0 0 8px #ff6a00, 0 0 18px #ff4500, 0 0 32px #ff2a00;
+            text-shadow: 0 0 8px #ff6a00, 0 0 16px #ff4500, 0 0 28px #ff2a00;
         }}
-        .nixie-label {{
-            margin-top: 14px;
+        .nixie-sep {{
+            font-family: 'Courier New', monospace;
+            font-size: 42px;
+            font-weight: bold;
+            color: #ff9d2e;
+            text-shadow: 0 0 10px #ff4500;
+            margin-bottom: 20px;
+        }}
+        .nixie-sublabel {{
+            margin-top: 8px;
             color: #b88a5a;
-            font-size: 13px;
+            font-size: 11px;
             letter-spacing: 2px;
+            text-transform: uppercase;
+        }}
+        .nixie-title {{
+            margin-top: 14px;
+            color: #8c6a46;
+            font-size: 12px;
+            letter-spacing: 1.5px;
             text-transform: uppercase;
         }}
         </style>
         <div class="nixie-panel">
-            <div class="nixie-row">{tubos_html}</div>
-            <div class="nixie-label">Dias desde a última abertura</div>
+            <div class="nixie-groups">
+                <div class="nixie-group">
+                    <div class="nixie-row">{tubos_dias}</div>
+                    <div class="nixie-sublabel">Dias</div>
+                </div>
+                <div class="nixie-sep">:</div>
+                <div class="nixie-group">
+                    <div class="nixie-row">{tubos_horas}</div>
+                    <div class="nixie-sublabel">Horas</div>
+                </div>
+            </div>
+            <div class="nixie-title">Desde a última abertura</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def dias_desde_ultima_abertura(dados):
+def tempo_desde_ultima_abertura(dados):
     aberturas = [d for d in dados if d["tipo"] in ("Abertura", "Fim e nova abertura")]
     if not aberturas:
-        return None
+        return None, None
     ultima_str = aberturas[-1].get("data_hora_abertura")
     if not ultima_str:
-        return None
+        return None, None
     ultima_dt = datetime.fromisoformat(ultima_str)
     agora = datetime.now(FUSO_BR)
-    return max(0, (agora - ultima_dt).days)
+    diff = agora - ultima_dt
+    if diff.total_seconds() < 0:
+        return 0, 0
+    dias = diff.days
+    horas = diff.seconds // 3600
+    return dias, horas
 
 
 # --- CONTROLE DE TELAS ---
@@ -137,8 +182,8 @@ dados, sha = carregar_dados()
 
 # ==================== TELA 1 ====================
 if st.session_state.tela == "inicio":
-    dias = dias_desde_ultima_abertura(dados)
-    render_nixie(dias)
+    dias, horas = tempo_desde_ultima_abertura(dados)
+    render_nixie(dias, horas)
 
     opcao = st.selectbox(
         "Selecione o tipo de registro:",
