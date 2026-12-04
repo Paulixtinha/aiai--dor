@@ -9,53 +9,129 @@ st.set_page_config(page_title="Controle Nixie", page_icon="⏳", layout="centere
 
 FUSO_BR = timezone(timedelta(hours=-3))
 ARQUIVO_DADOS = "dados.json"
+ARQUIVO_MENSAL = "consumo_mensal.json"
 
 
-# --- PERSISTÊNCIA (GITHUB API + FALLBACK LOCAL) ---
+# --- PERSISTÊNCIA GENÉRICA (GITHUB API + FALLBACK LOCAL) ---
 def usar_github():
     return all(k in st.secrets for k in ("GITHUB_TOKEN", "GITHUB_REPO"))
 
 
-def carregar_dados():
+def carregar_json(nome_arquivo):
     if usar_github():
-        repo = st.secrets["GITHUB_REPO"]  # Ex: "seu-usuario/seu-repo"
+        repo = st.secrets["GITHUB_REPO"]
         token = st.secrets["GITHUB_TOKEN"]
-        url = f"https://api.github.com/repos/{repo}/contents/{ARQUIVO_DADOS}"
-        headers = {"Authorization": f"token {token}"}
-        r = requests.get(url, headers=headers)
+        url = f"https://api.github.com/repos/{repo}/contents/{nome_arquivo}"
+        r = requests.get(url, headers={"Authorization": f"token {token}"})
         if r.status_code == 200:
             conteudo = base64.b64decode(r.json()["content"]).decode("utf-8")
             return json.loads(conteudo), r.json()["sha"]
         return [], None
     else:
-        if os.path.exists(ARQUIVO_DADOS):
-            with open(ARQUIVO_DADOS, "r", encoding="utf-8") as f:
+        if os.path.exists(nome_arquivo):
+            with open(nome_arquivo, "r", encoding="utf-8") as f:
                 return json.load(f), None
         return [], None
 
 
-def salvar_dados(dados, sha=None):
+def salvar_json(nome_arquivo, dados, sha=None, mensagem="Atualização"):
     conteudo_json = json.dumps(dados, indent=2, ensure_ascii=False)
     if usar_github():
         repo = st.secrets["GITHUB_REPO"]
         token = st.secrets["GITHUB_TOKEN"]
-        url = f"https://api.github.com/repos/{repo}/contents/{ARQUIVO_DADOS}"
-        headers = {"Authorization": f"token {token}"}
+        url = f"https://api.github.com/repos/{repo}/contents/{nome_arquivo}"
         payload = {
-            "message": f"Atualização de registro ({datetime.now(FUSO_BR).strftime('%d/%m/%Y %H:%M')})",
+            "message": mensagem,
             "content": base64.b64encode(conteudo_json.encode("utf-8")).decode("utf-8"),
         }
         if sha:
             payload["sha"] = sha
-        r = requests.put(url, headers=headers, json=payload)
+        r = requests.put(url, headers={"Authorization": f"token {token}"}, json=payload)
         return r.status_code in (200, 201)
     else:
-        with open(ARQUIVO_DADOS, "w", encoding="utf-8") as f:
+        with open(nome_arquivo, "w", encoding="utf-8") as f:
             f.write(conteudo_json)
         return True
 
 
-# --- PAINEL NIXIE TUBES ---
+# --- CÁLCULOS DE TEMPO E CONSUMO ---
+def tempo_desde_ultima_abertura(dados):
+    aberturas = [d for d in dados if d["tipo"] in ("Abertura", "Fim e nova abertura")]
+    if not aberturas:
+        return None, None
+    ultima_str = aberturas[-1].get("data_hora_abertura")
+    if not ultima_str:
+        return None, None
+    ultima_dt = datetime.fromisoformat(ultima_str)
+    agora = datetime.now(FUSO_BR)
+    diff = agora - ultima_dt
+    if diff.total_seconds() < 0:
+        return 0, 0
+    return diff.days, diff.seconds // 3600
+
+
+def calcular_media_consumo_atual(dados):
+    """Calcula a média diária (g/dia) do ciclo atual descontando perdas/doações."""
+    idx_ultima = None
+    for i in range(len(dados) - 1, -1, -1):
+        if dados[i]["tipo"] in ("Abertura", "Fim e nova abertura"):
+            idx_ultima = i
+            break
+
+    if idx_ultima is None:
+        return None
+
+    abertura = dados[idx_ultima]
+    qtd_inicial = float(abertura.get("quantidade_gramas", 0.0))
+    dt_abertura = datetime.fromisoformat(abertura["data_hora_abertura"])
+
+    perdas = 0.0
+    dt_fim = None
+    for reg in dados[idx_ultima + 1 :]:
+        if reg["tipo"] == "Perda / Doação":
+            perdas += float(reg.get("quantidade_gramas", 0.0))
+        elif reg["tipo"] == "Fim" and reg.get("data_fim"):
+            dt_fim = datetime.fromisoformat(reg["data_fim"]).replace(tzinfo=FUSO_BR)
+
+    qtd_liquida = max(0.0, qtd_inicial - perdas)
+    dt_ref = dt_fim if dt_fim else datetime.now(FUSO_BR)
+    dias_decorridos = max((dt_ref - dt_abertura).total_seconds() / 86400.0, 1.0)
+    return qtd_liquida / dias_decorridos
+
+
+def verificar_snapshot_24h(media_atual):
+    """Salva a média de consumo atrelada ao mês a cada 24h em consumo_mensal.json."""
+    if media_atual is None or st.session_state.get("snapshot_verificado"):
+        return
+
+    historico, sha = carregar_json(ARQUIVO_MENSAL)
+    agora = datetime.now(FUSO_BR)
+
+    deve_salvar = False
+    if not historico:
+        deve_salvar = True
+    else:
+        ultimo_dt = datetime.fromisoformat(historico[-1]["registrado_em"])
+        if (agora - ultimo_dt) >= timedelta(hours=24):
+            deve_salvar = True
+
+    if deve_salvar:
+        historico.append({
+            "mes": agora.strftime("%Y-%m"),
+            "data": agora.strftime("%Y-%m-%d"),
+            "registrado_em": agora.isoformat(),
+            "media_diaria_g": round(media_atual, 2),
+        })
+        salvar_json(
+            ARQUIVO_MENSAL,
+            historico,
+            sha,
+            mensagem=f"Snapshot diário de consumo ({agora.strftime('%d/%m/%Y')})",
+        )
+
+    st.session_state.snapshot_verificado = True
+
+
 # --- PAINEL NIXIE TUBES (DIAS E HORAS) ---
 def render_nixie(dias, horas):
     txt_dias = f"{dias:02d}" if dias is not None else "--"
@@ -153,23 +229,6 @@ def render_nixie(dias, horas):
     )
 
 
-def tempo_desde_ultima_abertura(dados):
-    aberturas = [d for d in dados if d["tipo"] in ("Abertura", "Fim e nova abertura")]
-    if not aberturas:
-        return None, None
-    ultima_str = aberturas[-1].get("data_hora_abertura")
-    if not ultima_str:
-        return None, None
-    ultima_dt = datetime.fromisoformat(ultima_str)
-    agora = datetime.now(FUSO_BR)
-    diff = agora - ultima_dt
-    if diff.total_seconds() < 0:
-        return 0, 0
-    dias = diff.days
-    horas = diff.seconds // 3600
-    return dias, horas
-
-
 # --- CONTROLE DE TELAS ---
 if "tela" not in st.session_state:
     st.session_state.tela = "inicio"
@@ -178,7 +237,9 @@ if "opcao" not in st.session_state:
 if "momento_clique" not in st.session_state:
     st.session_state.momento_clique = datetime.now(FUSO_BR)
 
-dados, sha = carregar_dados()
+dados, sha = carregar_json(ARQUIVO_DADOS)
+media_atual = calcular_media_consumo_atual(dados)
+verificar_snapshot_24h(media_atual)
 
 # ==================== TELA 1 ====================
 if st.session_state.tela == "inicio":
@@ -187,7 +248,7 @@ if st.session_state.tela == "inicio":
 
     opcao = st.selectbox(
         "Selecione o tipo de registro:",
-        ["Abertura", "Fim", "Fim e nova abertura"],
+        ["Abertura", "Fim", "Fim e nova abertura", "Perda / Doação"],
     )
 
     if st.button("Confirmar", type="primary", use_container_width=True):
@@ -195,6 +256,12 @@ if st.session_state.tela == "inicio":
         st.session_state.momento_clique = datetime.now(FUSO_BR)
         st.session_state.tela = "formulario"
         st.rerun()
+
+    st.divider()
+    if media_atual is not None:
+        st.metric(label="Média de consumo atual", value=f"{media_atual:.2f} g / dia")
+    else:
+        st.metric(label="Média de consumo atual", value="-- g / dia")
 
 # ==================== TELA 2 ====================
 elif st.session_state.tela == "formulario":
@@ -207,6 +274,8 @@ elif st.session_state.tela == "formulario":
         qtd_gramas = None
         data_abertura = None
         hora_abertura = None
+        data_perda = None
+        hora_perda = None
 
         if opcao in ("Fim", "Fim e nova abertura"):
             st.markdown("**Dados do Fim**")
@@ -224,6 +293,15 @@ elif st.session_state.tela == "formulario":
             with col2:
                 hora_abertura = st.time_input("Hora de abertura (Brasília)", value=clique.time().replace(second=0, microsecond=0))
 
+        if opcao == "Perda / Doação":
+            st.markdown("**Dados da Perda / Doação**")
+            qtd_gramas = st.number_input("Quantidade perdida/doada (gramas)", min_value=0.0, value=1.0, step=0.5)
+            col1, col2 = st.columns(2)
+            with col1:
+                data_perda = st.date_input("Data", value=clique.date(), format="DD/MM/YYYY")
+            with col2:
+                hora_perda = st.time_input("Hora (Brasília)", value=clique.time().replace(second=0, microsecond=0))
+
         confirmar = st.form_submit_button("Confirmar registro", type="primary", use_container_width=True)
 
     if confirmar:
@@ -237,9 +315,14 @@ elif st.session_state.tela == "formulario":
             dt_abertura = datetime.combine(data_abertura, hora_abertura, tzinfo=FUSO_BR)
             novo_registro["quantidade_gramas"] = qtd_gramas
             novo_registro["data_hora_abertura"] = dt_abertura.isoformat()
+        if data_perda is not None and hora_perda is not None:
+            dt_perda = datetime.combine(data_perda, hora_perda, tzinfo=FUSO_BR)
+            novo_registro["quantidade_gramas"] = qtd_gramas
+            novo_registro["data_hora_perda"] = dt_perda.isoformat()
 
         dados.append(novo_registro)
-        if salvar_dados(dados, sha):
+        msg = f"Registro: {opcao} ({datetime.now(FUSO_BR).strftime('%d/%m/%Y %H:%M')})"
+        if salvar_json(ARQUIVO_DADOS, dados, sha, mensagem=msg):
             st.success("Registro salvo com sucesso!")
             st.session_state.tela = "inicio"
             st.rerun()
