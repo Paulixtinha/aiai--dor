@@ -4,5 +4,12 @@
     "registrado_em": "2026-12-03T21:27:18.785281-03:00",
     "quantidade_gramas": 20.0,
     "data_hora_abertura": "2026-12-01T21:00:00-03:00"
+  },
+  {
+    "tipo": "Fim e nova abertura",
+    "registrado_em": "2026-12-04T01:25:26.904783-03:00",
+    "data_fim": "2026-12-04",
+    "quantidade_gramas": 20.0,
+    "data_hora_abertura": "2026-12-04T01:25:00-03:00"
   }
 ]
